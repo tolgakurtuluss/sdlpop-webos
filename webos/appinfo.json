@@ -1,0 +1,12 @@
+{
+  "id": "com.tk.sdlpop",
+  "version": "0.1.0",
+  "vendor": "SDLPoP (Prince of Persia), unofficial webOS port",
+  "type": "native",
+  "main": "prince",
+  "title": "Prince of Persia (SDLPoP)",
+  "icon": "icon.png",
+  "largeIcon": "largeIcon.png",
+  "iconColor": "#141028",
+  "requiredACG": []
+}

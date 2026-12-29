@@ -1,0 +1,664 @@
+diff --git a/src/main.c b/src/main.c
+index 4ff71e9..467b2a3 100644
+--- a/src/main.c
++++ b/src/main.c
+@@ -19,6 +19,9 @@ The authors of this program may be contacted at https://forum.princed.org
+ */
+ 
+ #include "common.h"
++#ifdef WEBOS_TV
++#include "webos.h"
++#endif
+ 
+ 
+ #ifdef __amigaos4__
+@@ -37,6 +40,10 @@ int main(int argc, char *argv[])
+ 	#endif
+ 	g_argc = argc;
+ 	g_argv = argv;
++#ifdef WEBOS_TV
++	webos_init(argc, argv);
++	if (!webos_ensure_data()) return 0;
++#endif
+ 	pop_main();
+ 	return 0;
+ }
+diff --git a/src/seg009.c b/src/seg009.c
+index a6c496e..8a7010e 100644
+--- a/src/seg009.c
++++ b/src/seg009.c
+@@ -19,6 +19,9 @@ The authors of this program may be contacted at https://forum.princed.org
+ */
+ 
+ #include "common.h"
++#ifdef WEBOS_TV
++#include "webos.h"
++#endif
+ #include <time.h>
+ #include <errno.h>
+ 
+@@ -2562,6 +2565,9 @@ void set_gr_mode(byte grmode) {
+ #endif
+ 	if (SDL_Init(SDL_INIT_VIDEO | SDL_INIT_TIMER | SDL_INIT_NOPARACHUTE | SDL_INIT_GAMECONTROLLER) != 0) {
+ 		sdlperror("set_gr_mode: SDL_Init");
++#ifdef WEBOS_TV
++		webos_sdl_init_failed("SDL_Init");
++#endif
+ 		quit(1);
+ 	}
+ 	if (enable_controller_rumble) {
+@@ -2612,7 +2618,22 @@ void set_gr_mode(byte grmode) {
+ 		         // fallthrough!
+ 		default: break;
+ 	}
++#ifdef WEBOS_TV
++	if (window_ == NULL && !is_validate_mode) webos_sdl_init_failed("SDL_CreateWindow");
++#endif
+ 	renderer_ = SDL_CreateRenderer(window_, -1 , flags | SDL_RENDERER_TARGETTEXTURE);
++#ifdef WEBOS_TV
++	if (renderer_ == NULL && !is_validate_mode) webos_sdl_init_failed("SDL_CreateRenderer");
++	else if (renderer_ != NULL) {
++		SDL_RendererInfo webos_info;
++		webos_sdl_init_ok();
++		if (SDL_GetRendererInfo(renderer_, &webos_info) == 0) {
++			int webos_w = 0, webos_h = 0;
++			SDL_GetWindowSize(window_, &webos_w, &webos_h);
++			printf("webOS: renderer %s, window %dx%d\n", webos_info.name, webos_w, webos_h);
++		}
++	}
++#endif
+ 	SDL_RendererInfo renderer_info;
+ 	if (SDL_GetRendererInfo(renderer_, &renderer_info) == 0) {
+ 		if (renderer_info.flags & SDL_RENDERER_TARGETTEXTURE) {
+@@ -3432,6 +3453,11 @@ void process_events() {
+ 	// simultaneous SDL2 KEYDOWN and TEXTINPUT events.)
+ 	SDL_Event event;
+ 	while (SDL_PollEvent(&event) == 1) { // while there are still events to be processed
++#ifdef WEBOS_TV
++		// remote keys: Back = Esc, colour keys = action and jumps
++		if (event.type == SDL_KEYDOWN || event.type == SDL_KEYUP)
++			event.key.keysym.scancode = (SDL_Scancode) webos_remap_scancode(event.key.keysym.scancode, event.type == SDL_KEYDOWN);
++#endif
+ 		switch (event.type) {
+ 			case SDL_KEYDOWN:
+ 			{
+diff --git a/src/webos.c b/src/webos.c
+new file mode 100644
+index 0000000..3c90904
+--- /dev/null
++++ b/src/webos.c
+@@ -0,0 +1,534 @@
++/*
++SDLPoP for LG webOS TVs (sdlpop-webos), see webos.h.
++Part of the webOS port of SDLPoP, GPL-3.0-or-later like SDLPoP itself.
++*/
++
++#ifdef WEBOS_TV
++
++#include "common.h"
++#include "webos.h"
++
++#include <ctype.h>
++#include <dirent.h>
++#include <errno.h>
++#include <fcntl.h>
++#include <stdarg.h>
++#include <sys/stat.h>
++#include <sys/utsname.h>
++#include <unistd.h>
++
++#include "webos_help_png.h" // webos_help_png[], webos_help_png_len (made at build time)
++
++#define ENV_TV_SDL "SDLPOP_WEBOS_TV_SDL"
++
++static char app_dir[1024] = ".";
++static char home_dir[1024] = ".";
++static char game_dir[1100] = ".";
++
++/* ---- small file helpers ---- */
++
++static int is_dir(const char *p) { struct stat st; return stat(p, &st) == 0 && S_ISDIR(st.st_mode); }
++static int is_file(const char *p) { struct stat st; return stat(p, &st) == 0 && S_ISREG(st.st_mode); }
++
++// mkdir -p, then check that a file can be written there
++static int dir_is_writable(const char *dir) {
++	char tmp[1100], probe[1200];
++	char *p;
++	FILE *f;
++	snprintf(tmp, sizeof tmp, "%s", dir);
++	for (p = tmp + 1; *p; p++) {
++		if (*p == '/') { *p = '\0'; mkdir(tmp, 0755); *p = '/'; }
++	}
++	if (mkdir(tmp, 0755) != 0 && errno != EEXIST) return 0;
++	snprintf(probe, sizeof probe, "%s/.write_test", dir);
++	f = fopen(probe, "w");
++	if (!f) return 0;
++	fclose(f);
++	unlink(probe);
++	return 1;
++}
++
++// finds an entry of dir whose name matches name in any letter case
++static int find_ci(const char *dir, const char *name, char *out, size_t size) {
++	DIR *d = opendir(dir);
++	struct dirent *e;
++	int found = 0;
++	if (!d) return 0;
++	while ((e = readdir(d)) != NULL) {
++		if (strcasecmp(e->d_name, name) == 0) {
++			snprintf(out, size, "%s/%s", dir, e->d_name);
++			found = 1;
++			break;
++		}
++	}
++	closedir(d);
++	return found;
++}
++
++static int copy_file(const char *from, const char *to) {
++	char buf[65536];
++	size_t n;
++	int ok = 1;
++	FILE *in = fopen(from, "rb"), *out;
++	if (!in) return 0;
++	out = fopen(to, "wb");
++	if (!out) { fclose(in); return 0; }
++	while ((n = fread(buf, 1, sizeof buf, in)) > 0) {
++		if (fwrite(buf, 1, n, out) != n) { ok = 0; break; }
++	}
++	if (ferror(in)) ok = 0;
++	fclose(in);
++	if (fclose(out) != 0) ok = 0;
++	return ok;
++}
++
++// Names SDLPoP opens in upper case (as .DAT files or as data/ folders).
++// A stick written on another computer may show them in lower case.
++static const char *known_names[] = {
++	"PRINCE", "KID", "LEVELS", "VDUNGEON", "VPALACE", "GUARD", "GUARD1", "GUARD2",
++	"FAT", "SHADOW", "SKEL", "VIZIER", "TITLE", "PV", "IBM_SND1", "IBM_SND2",
++	"DIGISND1", "DIGISND2", "DIGISND3", "MIDISND1", "MIDISND2", NULL
++};
++
++// returns the name SDLPoP expects: KID, KID.DAT; anything else as it is
++static void game_name(const char *name, char *out, size_t size) {
++	char base[256];
++	const char *dot = strrchr(name, '.');
++	size_t len = dot && strcasecmp(dot, ".dat") == 0 ? (size_t)(dot - name) : strlen(name);
++	int i;
++	snprintf(out, size, "%s", name);
++	if (len >= sizeof base) return;
++	memcpy(base, name, len);
++	base[len] = '\0';
++	for (i = 0; known_names[i]; i++) {
++		if (strcasecmp(base, known_names[i]) == 0) {
++			snprintf(out, size, "%s%s", known_names[i], len < strlen(name) ? ".DAT" : "");
++			return;
++		}
++	}
++}
++
++static int copied_files = 0;
++static long copied_bytes = 0;
++
++// copies a folder tree; top-level names get SDLPoP's spelling
++static int copy_tree(const char *from, const char *to, int depth) {
++	DIR *d;
++	struct dirent *e;
++	int ok = 1;
++	if (depth > 4) return 1;
++	if (mkdir(to, 0755) != 0 && errno != EEXIST) return 0;
++	d = opendir(from);
++	if (!d) return 0;
++	while (ok && (e = readdir(d)) != NULL) {
++		char src[1400], name[300], dst[1400];
++		if (e->d_name[0] == '.') continue; // ., .., and hidden files (._ files from macOS)
++		if (copied_files > 20000) { ok = 0; break; }
++		snprintf(src, sizeof src, "%s/%s", from, e->d_name);
++		if (depth == 0) game_name(e->d_name, name, sizeof name);
++		else snprintf(name, sizeof name, "%s", e->d_name);
++		snprintf(dst, sizeof dst, "%s/%s", to, name);
++		if (is_dir(src)) ok = copy_tree(src, dst, depth + 1);
++		else if (is_file(src)) {
++			struct stat st;
++			if (stat(src, &st) == 0 && st.st_size > 64L * 1024 * 1024) continue; // not game data
++			ok = copy_file(src, dst);
++			if (ok) { copied_files++; copied_bytes += (long)st.st_size; }
++			else printf("webOS: couldn't copy %s\n", src);
++		}
++	}
++	closedir(d);
++	return ok;
++}
++
++static void remove_tree(const char *path) {
++	DIR *d = opendir(path);
++	struct dirent *e;
++	if (!d) { unlink(path); return; }
++	while ((e = readdir(d)) != NULL) {
++		char p[1400];
++		if (strcmp(e->d_name, ".") == 0 || strcmp(e->d_name, "..") == 0) continue;
++		snprintf(p, sizeof p, "%s/%s", path, e->d_name);
++		if (is_dir(p)) remove_tree(p); else unlink(p);
++	}
++	closedir(d);
++	rmdir(path);
++}
++
++/* ---- game data ---- */
++
++// one game part, as NAME.DAT or as a NAME folder, in dir (any letter case)
++static int has_part(const char *dir, const char *name) {
++	char dat[64], p[1400];
++	snprintf(dat, sizeof dat, "%s.DAT", name);
++	if (find_ci(dir, dat, p, sizeof p) && is_file(p)) return 1;
++	if (find_ci(dir, name, p, sizeof p) && is_dir(p)) return 1;
++	return 0;
++}
++
++// the parts every game start needs: sprites, levels, the kid
++static int dir_has_game(const char *dir) {
++	return has_part(dir, "PRINCE") && has_part(dir, "LEVELS") && has_part(dir, "KID");
++}
++
++static int have_data(void) {
++	char data[1200];
++	snprintf(data, sizeof data, "%s/data", game_dir);
++	// SDLPoP looks in the folder itself and in data/
++	return (has_part(game_dir, "PRINCE") || has_part(data, "PRINCE")) &&
++	       (has_part(game_dir, "LEVELS") || has_part(data, "LEVELS")) &&
++	       (has_part(game_dir, "KID") || has_part(data, "KID"));
++}
++
++// copies the .DAT files of src into the game folder
++static int copy_dat_files(const char *src) {
++	DIR *d = opendir(src);
++	struct dirent *e;
++	int ok = 1;
++	if (!d) return 0;
++	while ((e = readdir(d)) != NULL) {
++		const char *dot = strrchr(e->d_name, '.');
++		char from[1400], name[300], to[1400];
++		if (e->d_name[0] == '.' || !dot || strcasecmp(dot, ".dat") != 0) continue;
++		snprintf(from, sizeof from, "%s/%s", src, e->d_name);
++		if (!is_file(from)) continue;
++		game_name(e->d_name, name, sizeof name);
++		snprintf(to, sizeof to, "%s/%s", game_dir, name);
++		if (copy_file(from, to)) { copied_files++; }
++		else { ok = 0; printf("webOS: couldn't copy %s\n", from); }
++	}
++	closedir(d);
++	return ok;
++}
++
++// copies the game from one folder on the stick; returns 1 when it worked
++static int import_from(const char *folder) {
++	char data[1400], tmp[1200], dst[1200];
++	int ok;
++	copied_files = 0; copied_bytes = 0;
++	snprintf(tmp, sizeof tmp, "%s/data.importing", game_dir);
++	snprintf(dst, sizeof dst, "%s/data", game_dir);
++
++	if (find_ci(folder, "data", data, sizeof data) && is_dir(data) && dir_has_game(data)) {
++		// the SDLPoP layout: <folder>/data/..., maybe with .DAT files next to it
++		printf("webOS: copying game data from %s\n", data);
++		remove_tree(tmp);
++		ok = copy_tree(data, tmp, 0);
++		if (ok) { remove_tree(dst); ok = rename(tmp, dst) == 0; }
++		if (ok) ok = copy_dat_files(folder);
++	} else if (dir_has_game(folder)) {
++		// the original DOS game: KID.DAT, LEVELS.DAT, ... (or bare data folders)
++		printf("webOS: copying game data from %s\n", folder);
++		ok = copy_dat_files(folder);
++		if (ok && has_part(folder, "KID") && !find_ci(folder, "KID.DAT", data, sizeof data)) {
++			remove_tree(tmp);
++			ok = copy_tree(folder, tmp, 0);
++			if (ok) { remove_tree(dst); ok = rename(tmp, dst) == 0; }
++		}
++	} else {
++		return 0;
++	}
++	remove_tree(tmp);
++	printf("webOS: %s, %d files, %ld bytes\n", ok ? "copied" : "copy failed", copied_files, copied_bytes);
++	return ok && have_data();
++}
++
++// Folder names looked for at the top of a stick, then the top itself
++static const char *usb_folders[] = { "SDLPoP", "PoP", "PoP1", "Prince", "Prince of Persia", "PrinceOfPersia", NULL };
++
++// webOS mounts USB sticks at /tmp/usb/sdX/sdXN
++static int import_from_usb(int verbose) {
++	DIR *usb = opendir("/tmp/usb");
++	struct dirent *dev;
++	int done = 0;
++	if (!usb) {
++		if (verbose) printf("webOS: no USB storage (/tmp/usb missing)\n");
++		return 0;
++	}
++	while (!done && (dev = readdir(usb)) != NULL) {
++		char dev_path[600];
++		DIR *parts;
++		struct dirent *part;
++		if (dev->d_name[0] == '.') continue;
++		snprintf(dev_path, sizeof dev_path, "/tmp/usb/%s", dev->d_name);
++		parts = opendir(dev_path);
++		if (!parts) continue;
++		while (!done && (part = readdir(parts)) != NULL) {
++			char mount[900], folder[1400];
++			int i;
++			if (part->d_name[0] == '.') continue;
++			snprintf(mount, sizeof mount, "%s/%s", dev_path, part->d_name);
++			if (!is_dir(mount)) continue;
++			if (verbose) printf("webOS: looking at USB %s\n", mount);
++			for (i = 0; usb_folders[i] && !done; i++) {
++				if (find_ci(mount, usb_folders[i], folder, sizeof folder) && is_dir(folder))
++					done = import_from(folder);
++			}
++			if (!done) done = import_from(mount);
++		}
++		closedir(parts);
++	}
++	closedir(usb);
++	return done;
++}
++
++/* ---- help screen while there is no game data ---- */
++
++static int help_screen_wait(void) {
++	SDL_Window *win;
++	SDL_Renderer *ren;
++	SDL_Texture *tex = NULL;
++	SDL_Surface *img;
++	Uint32 next_scan = 0;
++	int result = 0, running = 1;
++
++	if (SDL_InitSubSystem(SDL_INIT_VIDEO) != 0) {
++		webos_sdl_init_failed("SDL_Init (help screen)");
++		return 0;
++	}
++	win = SDL_CreateWindow("SDLPoP", SDL_WINDOWPOS_UNDEFINED, SDL_WINDOWPOS_UNDEFINED, 1280, 720, 0);
++	if (!win) { webos_sdl_init_failed("SDL_CreateWindow (help screen)"); return 0; }
++	ren = SDL_CreateRenderer(win, -1, 0);
++	if (!ren) { webos_sdl_init_failed("SDL_CreateRenderer (help screen)"); return 0; }
++	webos_sdl_init_ok();
++	SDL_RenderSetLogicalSize(ren, 1280, 720);
++	img = IMG_Load_RW(SDL_RWFromConstMem(webos_help_png, (int)webos_help_png_len), 1);
++	if (img) { tex = SDL_CreateTextureFromSurface(ren, img); SDL_FreeSurface(img); }
++	else printf("webOS: help picture: %s\n", IMG_GetError());
++	printf("webOS: no game data yet, showing the help screen and checking USB every 2 s\n");
++
++	while (running) {
++		SDL_Event ev;
++		while (SDL_PollEvent(&ev)) {
++			if (ev.type == SDL_QUIT) running = 0;
++			if (ev.type == SDL_KEYDOWN) {
++				int sc = ev.key.keysym.scancode;
++				printf("webOS: help screen key %d\n", sc);
++				if (sc == 482 /* Back */ || sc == 505 /* Exit */ || sc == SDL_SCANCODE_ESCAPE) running = 0;
++			}
++		}
++		if (SDL_GetTicks() >= next_scan) {
++			if (import_from_usb(next_scan == 0)) { result = 1; running = 0; }
++			next_scan = SDL_GetTicks() + 2000;
++		}
++		SDL_SetRenderDrawColor(ren, 0, 0, 0, 255);
++		SDL_RenderClear(ren);
++		if (tex) SDL_RenderCopy(ren, tex, NULL, NULL);
++		SDL_RenderPresent(ren);
++		SDL_Delay(50);
++	}
++	if (tex) SDL_DestroyTexture(tex);
++	SDL_DestroyRenderer(ren);
++	SDL_DestroyWindow(win);
++	SDL_QuitSubSystem(SDL_INIT_VIDEO);
++	return result;
++}
++
++int webos_ensure_data(void) {
++	if (have_data()) {
++		printf("webOS: game data found in %s\n", game_dir);
++		return 1;
++	}
++	if (import_from_usb(1)) return 1;
++	if (help_screen_wait()) return 1;
++	printf("webOS: left without game data\n");
++	return 0;
++}
++
++/* ---- start-up ---- */
++
++static void log_file_lines(const char *path, const char *prefix, int max) {
++	char line[300];
++	FILE *f = fopen(path, "r");
++	if (!f) return;
++	while (max-- > 0 && fgets(line, sizeof line, f)) printf("%s%s", prefix, line);
++	fclose(f);
++}
++
++void webos_init(int argc, char **argv) {
++	const char *home = getenv("HOME");
++	char log[1300], prev[1300], ini_src[1200];
++	struct utsname un;
++	ssize_t len;
++	char *slash;
++	(void)argc;
++
++	// the app folder holds the program and the default SDLPoP.ini
++	len = readlink("/proc/self/exe", app_dir, sizeof app_dir - 1);
++	if (len > 0) app_dir[len] = '\0';
++	else snprintf(app_dir, sizeof app_dir, "%s", argv[0]);
++	slash = strrchr(app_dir, '/');
++	if (slash) *slash = '\0';
++	else snprintf(app_dir, sizeof app_dir, ".");
++
++	// webOS starts apps with HOME set to a private writable folder.
++	// Game data, settings, saves and the log go to <HOME>/.SDLPoP, which is
++	// also the first folder SDLPoP itself looks in.
++	if (home && home[0] && dir_is_writable(home)) snprintf(home_dir, sizeof home_dir, "%s", home);
++	else { snprintf(home_dir, sizeof home_dir, "%s/userdata", app_dir); dir_is_writable(home_dir); }
++	setenv("HOME", home_dir, 1);
++	snprintf(game_dir, sizeof game_dir, "%s/.%s", home_dir, POP_DIR_NAME);
++	dir_is_writable(game_dir);
++
++	// a TV app has no terminal; keep the last start's log next to this one
++	snprintf(log, sizeof log, "%s/sdlpop-webos.log", game_dir);
++	snprintf(prev, sizeof prev, "%s/sdlpop-webos.previous.log", game_dir);
++	if (!getenv(ENV_TV_SDL)) rename(log, prev);
++	if (freopen(log, getenv(ENV_TV_SDL) ? "a" : "w", stdout) != NULL) {
++		setvbuf(stdout, NULL, _IOLBF, 0);
++		dup2(fileno(stdout), fileno(stderr));
++	}
++	printf("SDLPoP %s for webOS (port build %s), app %s, data %s\n", SDLPOP_VERSION, WEBOS_PORT_VERSION, app_dir, game_dir);
++	if (uname(&un) == 0) printf("webOS: %s %s %s\n", un.sysname, un.release, un.machine);
++	log_file_lines("/proc/meminfo", "webOS: ", 3);
++	log_file_lines("/etc/starfish-release", "webOS: ", 2);
++	printf("webOS: LD_LIBRARY_PATH=%s\n", getenv("LD_LIBRARY_PATH") ? getenv("LD_LIBRARY_PATH") : "(unset)");
++
++	// SDLPoP finds SDLPoP.ini, saves, replays and screenshots from here
++	if (chdir(game_dir) != 0) printf("webOS: can't enter %s: %s\n", game_dir, strerror(errno));
++	if (!is_file("SDLPoP.ini")) {
++		snprintf(ini_src, sizeof ini_src, "%s/SDLPoP.ini", app_dir);
++		if (copy_file(ini_src, "SDLPoP.ini")) printf("webOS: copied the default SDLPoP.ini\n");
++	}
++	mkdir("replays", 0755);
++	mkdir("mods", 0755);
++	mkdir("screenshots", 0755);
++
++	// the game handles the remote's Back key itself; hide the pointer after 5 s
++	SDL_SetHint("SDL_WEBOS_ACCESS_POLICY_KEYS_BACK", "true");
++	SDL_SetHint("SDL_WEBOS_CURSOR_SLEEP_TIME", "5000");
++
++	webos_sdl_before_init();
++}
++
++/* ---- bundled SDL-webOS, with a way back to the TV's own SDL ---- */
++
++static void user_file(char *out, size_t size, const char *name) {
++	snprintf(out, size, "%s/%s", game_dir, name);
++}
++
++// true when SDL comes from the app's own lib/ folder (read from /proc/self/maps)
++static int using_bundled_sdl(char *where, size_t size) {
++	char line[1400];
++	FILE *maps = fopen("/proc/self/maps", "r");
++	snprintf(where, size, "unknown");
++	if (!maps) return 0;
++	while (fgets(line, sizeof line, maps)) {
++		char *path = strchr(line, '/');
++		if (!path || !strstr(path, "libSDL2-2.0.so")) continue;
++		path[strcspn(path, "\n")] = '\0';
++		snprintf(where, size, "%s", path);
++		break;
++	}
++	fclose(maps);
++	return strncmp(where, app_dir, strlen(app_dir)) == 0;
++}
++
++static void restart_on_tv_sdl(void) {
++	static char cmd[8192];
++	char *args[64];
++	int argn = 0, fd, i;
++	ssize_t len;
++	static const char *tv_sdl[] = { "/usr/lib/libSDL2-2.0.so.0", "/lib/libSDL2-2.0.so.0", NULL };
++	const char *tv = NULL, *old;
++	char preload[2048];
++
++	fd = open("/proc/self/cmdline", O_RDONLY);
++	len = fd >= 0 ? read(fd, cmd, sizeof cmd - 1) : -1;
++	if (fd >= 0) close(fd);
++	if (len > 0) {
++		char *p;
++		cmd[len] = '\0';
++		for (p = cmd; p < cmd + len && argn < 63; p += strlen(p) + 1) args[argn++] = p;
++	}
++	args[argn] = NULL;
++	if (argn == 0) return;
++
++	// DT_RPATH points at the bundled SDL and wins over LD_LIBRARY_PATH, so
++	// preload the TV's own SDL instead: the loader then reuses it
++	for (i = 0; tv_sdl[i]; i++)
++		if (access(tv_sdl[i], R_OK) == 0) { tv = tv_sdl[i]; break; }
++	if (!tv) { printf("webOS: the TV has no SDL2 of its own to fall back to\n"); return; }
++	old = getenv("LD_PRELOAD");
++	snprintf(preload, sizeof preload, "%s%s%s", tv, old && *old ? ":" : "", old ? old : "");
++	setenv("LD_PRELOAD", preload, 1);
++	setenv(ENV_TV_SDL, "1", 1);
++	printf("webOS: starting again with the TV's own SDL\n");
++	fflush(stdout);
++	execv("/proc/self/exe", args);
++	printf("webOS: couldn't start again (%s)\n", strerror(errno));
++}
++
++void webos_sdl_before_init(void) {
++	char where[1024], use_tv[1200], trying[1200];
++	SDL_version v;
++	int bundled = using_bundled_sdl(where, sizeof where);
++	FILE *f;
++
++	SDL_GetVersion(&v);
++	printf("webOS: SDL %d.%d.%d from %s%s\n", v.major, v.minor, v.patch, where,
++		getenv(ENV_TV_SDL) ? " (TV's own SDL chosen)" : "");
++	if (!bundled || getenv(ENV_TV_SDL)) return;
++
++	user_file(use_tv, sizeof use_tv, "use-tv-sdl");
++	user_file(trying, sizeof trying, "sdl-starting");
++	if (access(trying, F_OK) == 0) {
++		// the last start died while the bundled SDL was opening the display
++		rename(trying, use_tv);
++		printf("webOS: the bundled SDL didn't finish starting last time\n");
++	}
++	if (access(use_tv, F_OK) == 0) { restart_on_tv_sdl(); return; }
++	f = fopen(trying, "w");
++	if (f) fclose(f);
++}
++
++void webos_sdl_init_failed(const char *what) {
++	char where[1024], use_tv[1200], trying[1200];
++	FILE *f;
++	printf("webOS: %s failed: %s\n", what, SDL_GetError());
++	if (!using_bundled_sdl(where, sizeof where) || getenv(ENV_TV_SDL)) return;
++	user_file(use_tv, sizeof use_tv, "use-tv-sdl");
++	user_file(trying, sizeof trying, "sdl-starting");
++	unlink(trying);
++	f = fopen(use_tv, "w");
++	if (f) fclose(f);
++	restart_on_tv_sdl();
++}
++
++void webos_sdl_init_ok(void) {
++	char trying[1200];
++	user_file(trying, sizeof trying, "sdl-starting");
++	unlink(trying);
++}
++
++/* ---- remote ---- */
++
++// webOS remote keys (SDL_SCANCODE_WEBOS_* in SDL-webOS and LG's SDL)
++#define WEBOS_SCANCODE_BACK   482
++#define WEBOS_SCANCODE_RED    486
++#define WEBOS_SCANCODE_GREEN  487
++#define WEBOS_SCANCODE_YELLOW 488
++#define WEBOS_SCANCODE_BLUE   489
++
++static int logged_keys = 0;
++
++int webos_remap_scancode(int scancode, int down) {
++	int to = scancode;
++	switch (scancode) {
++		case WEBOS_SCANCODE_BACK:   to = SDL_SCANCODE_ESCAPE; break; // pause menu / back in menus
++		case WEBOS_SCANCODE_RED:    to = key_action;          break; // Shift: pick up, strike, careful step
++		case WEBOS_SCANCODE_GREEN:  to = key_jump_left;       break;
++		case WEBOS_SCANCODE_YELLOW: to = key_jump_right;      break;
++		case WEBOS_SCANCODE_BLUE:   to = SDL_SCANCODE_F6;     break; // quicksave (quickload is in the pause menu)
++		default: break;
++	}
++	if (to < 0 || to >= SDL_NUM_SCANCODES) to = scancode;
++	if (down && logged_keys < 60) {
++		logged_keys++;
++		if (to != scancode) printf("webOS: key %d -> %d\n", scancode, to);
++		else printf("webOS: key %d\n", scancode);
++	}
++	return to;
++}
++
++#endif // WEBOS_TV
+diff --git a/src/webos.h b/src/webos.h
+new file mode 100644
+index 0000000..3e7226c
+--- /dev/null
++++ b/src/webos.h
+@@ -0,0 +1,34 @@
++/*
++SDLPoP for LG webOS TVs (sdlpop-webos).
++Part of the webOS port of SDLPoP, GPL-3.0-or-later like SDLPoP itself.
++
++Everything a TV needs that a PC doesn't: where files go, a log file,
++copying the game data from a USB stick, the bundled SDL with a way back
++to the TV's own SDL, and the remote's keys.
++*/
++
++#ifndef SDLPOP_WEBOS_H
++#define SDLPOP_WEBOS_H
++
++#ifdef WEBOS_TV
++
++// Call first in main(): finds the app folder, makes <HOME>/.SDLPoP, sends
++// stdout/stderr to sdlpop-webos.log there and changes into that folder.
++void webos_init(int argc, char **argv);
++
++// Makes sure the game data is there: copies it from a USB stick when it
++// isn't, and shows a help screen while waiting for one. Returns 0 if the
++// user left with Back/Exit instead.
++int webos_ensure_data(void);
++
++// Bundled SDL-webOS, with a way back to the TV's own SDL if it can't open the display
++void webos_sdl_before_init(void);
++void webos_sdl_init_failed(const char *what);
++void webos_sdl_init_ok(void);
++
++// Remote keys: turns a webOS remote scancode into the SDLPoP key it stands
++// for (Back = Esc, colour keys = action/jumps). down: press or release.
++int webos_remap_scancode(int scancode, int down);
++
++#endif // WEBOS_TV
++#endif // SDLPOP_WEBOS_H
