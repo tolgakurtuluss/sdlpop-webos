@@ -17,11 +17,14 @@ jobs:
   build:
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v5
         with:
-          node-version: 20
+          node-version: 22
+
+      - name: Host tools
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq binutils-arm-linux-gnueabi
 
       - name: Build
         run: scripts/build.sh
@@ -40,7 +43,7 @@ jobs:
           python3 scripts/hbc-manifest.py webos/appinfo.json dist "${{ github.repository }}" > dist/com.tk.sdlpop.manifest.json
           cat dist/com.tk.sdlpop.manifest.json
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v5
         with:
           name: ipk
           path: |

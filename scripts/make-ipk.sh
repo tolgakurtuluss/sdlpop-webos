@@ -8,8 +8,12 @@ VER=$(python3 -c 'import json;print(json.load(open("'"$ROOT"'/webos/appinfo.json
 STAGE=$(mktemp -d); trap 'rm -rf "$STAGE"' EXIT
 A=$STAGE/$APPID; mkdir -p "$A/lib" "$A/licenses"
 
-if command -v llvm-strip >/dev/null; then llvm-strip -o "$A/prince" "$B/prince"
-else "$WORK/venv/bin/python" -m ziglang objcopy --strip-all "$B/prince" "$A/prince"; fi
+STRIP=""
+for s in llvm-strip llvm-strip-20 llvm-strip-19 llvm-strip-18 arm-linux-gnueabi-strip; do
+  if command -v "$s" >/dev/null; then STRIP=$s; break; fi
+done
+[ -n "$STRIP" ] || { echo "ERROR: no ARM-capable strip (install llvm or binutils-arm-linux-gnueabi)" >&2; exit 1; }
+"$STRIP" -o "$A/prince" "$B/prince"
 chmod 755 "$A/prince"
 cp -L "$SYSROOT/lib/libSDL2-2.0.so.0" "$A/lib/"; chmod 755 "$A/lib/libSDL2-2.0.so.0"
 cp "$ROOT/webos/appinfo.json" "$ROOT/webos/icon.png" "$ROOT/webos/largeIcon.png" "$ROOT/webos/README-TV.txt" "$A/"

@@ -85,7 +85,7 @@ scripts/build.sh
 
 The script fetches pinned versions of Zig (used as the ARM cross compiler), SDL-webOS, SDL_image and SDLPoP,
 applies [`patches/sdlpop-webos.patch`](patches/sdlpop-webos.patch) and writes the `.ipk` to `dist/`.
-It needs git, curl, cmake, make, Python 3 and Node.js. GitHub Actions builds every push; raising the version
+It needs git, curl, cmake, make, Python 3, Node.js and an ARM-capable strip (llvm-strip or arm-linux-gnueabi-strip). GitHub Actions builds every push; raising the version
 in `webos/appinfo.json` on `main` publishes a release, with notes from [CHANGELOG.md](CHANGELOG.md).
 
 The patch adds `src/webos.c` and `src/webos.h` (paths, log, USB import, help screen, SDL fallback, remote keys)
