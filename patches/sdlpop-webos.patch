@@ -24,20 +24,62 @@ index 4ff71e9..467b2a3 100644
  	return 0;
  }
 diff --git a/src/seg009.c b/src/seg009.c
-index a6c496e..8a7010e 100644
+index a6c496e..0ffdb00 100644
 --- a/src/seg009.c
 +++ b/src/seg009.c
-@@ -19,6 +19,9 @@ The authors of this program may be contacted at https://forum.princed.org
+@@ -19,6 +19,10 @@ The authors of this program may be contacted at https://forum.princed.org
  */
  
  #include "common.h"
 +#ifdef WEBOS_TV
 +#include "webos.h"
++#include "webos_pads.h"
 +#endif
  #include <time.h>
  #include <errno.h>
  
-@@ -2562,6 +2565,9 @@ void set_gr_mode(byte grmode) {
+@@ -952,15 +956,22 @@ void draw_image_transp(image_type* image,image_type* mask,int xpos,int ypos) {
+ // seg009:157E
+ int set_joy_mode() {
+ 	// stub
++#ifdef WEBOS_TV
++	// The first real pad: not the TV's remote or virtual pads, game controllers first.
++	int joy_index = webos_pads_first();
++	if (joy_index < 0) {
++#else
++	const int joy_index = 0;
+ 	if (SDL_NumJoysticks() < 1) {
++#endif
+ 		is_joyst_mode = 0;
+ 	} else {
+ 		if (gamecontrollerdb_file[0] != '\0') {
+ 			SDL_GameControllerAddMappingsFromFile(gamecontrollerdb_file);
+ 		}
+ 
+-		if (SDL_IsGameController(0)) {
+-			sdl_controller_ = SDL_GameControllerOpen(0);
++		if (SDL_IsGameController(joy_index)) {
++			sdl_controller_ = SDL_GameControllerOpen(joy_index);
+ 			if (sdl_controller_ == NULL) {
+ 				is_joyst_mode = 0;
+ 			} else {
+@@ -970,13 +981,13 @@ int set_joy_mode() {
+ 		// We have a joystick connected, but it's NOT compatible with the SDL_GameController
+ 		// interface, so we resort to the classic SDL_Joystick interface instead
+ 		else {
+-			sdl_joystick_ = SDL_JoystickOpen(0);
++			sdl_joystick_ = SDL_JoystickOpen(joy_index);
+ 			is_joyst_mode = 1;
+ 			using_sdl_joystick_interface = 1;
+ 		}
+ 	}
+ 	if (enable_controller_rumble && is_joyst_mode) {
+-		sdl_haptic = SDL_HapticOpen(0);
++		sdl_haptic = SDL_HapticOpen(joy_index);
+ 		SDL_HapticRumbleInit(sdl_haptic); // initialize the device for simple rumble
+ 	} else {
+ 		sdl_haptic = NULL;
+@@ -2562,8 +2573,14 @@ void set_gr_mode(byte grmode) {
  #endif
  	if (SDL_Init(SDL_INIT_VIDEO | SDL_INIT_TIMER | SDL_INIT_NOPARACHUTE | SDL_INIT_GAMECONTROLLER) != 0) {
  		sdlperror("set_gr_mode: SDL_Init");
@@ -46,8 +88,13 @@ index a6c496e..8a7010e 100644
 +#endif
  		quit(1);
  	}
++#ifdef WEBOS_TV
++	webos_pads_start();
++#endif
  	if (enable_controller_rumble) {
-@@ -2612,7 +2618,22 @@ void set_gr_mode(byte grmode) {
+ 		if (SDL_InitSubSystem(SDL_INIT_HAPTIC) != 0) {
+ 			printf("Warning: Haptic subsystem unavailable, ignoring enable_controller_rumble = true\n");
+@@ -2612,7 +2629,22 @@ void set_gr_mode(byte grmode) {
  		         // fallthrough!
  		default: break;
  	}
@@ -70,7 +117,7 @@ index a6c496e..8a7010e 100644
  	SDL_RendererInfo renderer_info;
  	if (SDL_GetRendererInfo(renderer_, &renderer_info) == 0) {
  		if (renderer_info.flags & SDL_RENDERER_TARGETTEXTURE) {
-@@ -3432,6 +3453,11 @@ void process_events() {
+@@ -3432,6 +3464,11 @@ void process_events() {
  	// simultaneous SDL2 KEYDOWN and TEXTINPUT events.)
  	SDL_Event event;
  	while (SDL_PollEvent(&event) == 1) { // while there are still events to be processed
@@ -84,10 +131,10 @@ index a6c496e..8a7010e 100644
  			{
 diff --git a/src/webos.c b/src/webos.c
 new file mode 100644
-index 0000000..3c90904
+index 0000000..7967e66
 --- /dev/null
 +++ b/src/webos.c
-@@ -0,0 +1,534 @@
+@@ -0,0 +1,550 @@
 +/*
 +SDLPoP for LG webOS TVs (sdlpop-webos), see webos.h.
 +Part of the webOS port of SDLPoP, GPL-3.0-or-later like SDLPoP itself.
@@ -97,6 +144,7 @@ index 0000000..3c90904
 +
 +#include "common.h"
 +#include "webos.h"
++#include "webos_pads.h"
 +
 +#include <ctype.h>
 +#include <dirent.h>
@@ -621,13 +669,28 @@ index 0000000..3c90904
 +	return to;
 +}
 +
++static void webos_pads_log(const char *line) {
++	printf("webOS: %s\n", line);
++	fflush(stdout);
++}
++
++void webos_pads_start(void) {
++	char bundled[1200], own[1200];
++	const char *paths[2];
++	snprintf(bundled, sizeof bundled, "%s/gamecontrollerdb.txt", app_dir);
++	snprintf(own, sizeof own, "%s/gamecontrollerdb.txt", game_dir);
++	paths[0] = bundled;
++	paths[1] = own;
++	webos_pads_init(paths, 2, webos_pads_log, 1);
++}
++
 +#endif // WEBOS_TV
 diff --git a/src/webos.h b/src/webos.h
 new file mode 100644
-index 0000000..3e7226c
+index 0000000..229458a
 --- /dev/null
 +++ b/src/webos.h
-@@ -0,0 +1,34 @@
+@@ -0,0 +1,38 @@
 +/*
 +SDLPoP for LG webOS TVs (sdlpop-webos).
 +Part of the webOS port of SDLPoP, GPL-3.0-or-later like SDLPoP itself.
@@ -656,9 +719,326 @@ index 0000000..3e7226c
 +void webos_sdl_init_failed(const char *what);
 +void webos_sdl_init_ok(void);
 +
++// Gamepads: loads the community list packed with the app and the player's own
++// gamecontrollerdb.txt, maps unknown pads, logs them (webos_pads.c). After SDL_Init.
++void webos_pads_start(void);
++
 +// Remote keys: turns a webOS remote scancode into the SDLPoP key it stands
 +// for (Back = Esc, colour keys = action/jumps). down: press or release.
 +int webos_remap_scancode(int scancode, int down);
 +
 +#endif // WEBOS_TV
 +#endif // SDLPOP_WEBOS_H
+diff --git a/src/webos_pads.c b/src/webos_pads.c
+new file mode 100644
+index 0000000..624de45
+--- /dev/null
++++ b/src/webos_pads.c
+@@ -0,0 +1,256 @@
++#ifdef WEBOS_TV
++/*
++ * Gamepads on LG webOS TVs (SDL2). See webos_pads.h.
++ */
++#include "webos_pads.h"
++
++#include <stdarg.h>
++#include <stdio.h>
++#include <string.h>
++
++/* The first gamepad buttons pressed go to the log, to check a pad's layout. */
++#define WEBOS_PADS_BUTTONS_LOGGED 40
++
++static webos_pads_log_fn pads_log_fn = NULL;
++static int pads_ready = 0;
++static int pads_push = 0;
++static int pads_buttons_left = WEBOS_PADS_BUTTONS_LOGGED;
++
++static void pads_log(const char *fmt, ...)
++{
++	char line[1024];
++	va_list ap;
++	if (!pads_log_fn) {
++		return;
++	}
++	va_start(ap, fmt);
++	SDL_vsnprintf(line, sizeof(line), fmt, ap);
++	va_end(ap);
++	pads_log_fn(line);
++}
++
++/* The TV's own remotes and virtual pads: LG's names and vendor IDs. */
++static int pads_is_tv_device(int index)
++{
++	const char *name = SDL_JoystickNameForIndex(index);
++	const Uint16 vendor = SDL_JoystickGetDeviceVendor(index);
++	if (name && (SDL_strncmp(name, "LG ", 3) == 0 || SDL_strncmp(name, "LGE ", 4) == 0)) {
++		return 1;
++	}
++	return vendor == 0x270e || vendor == 0x270f;
++}
++
++/*
++ * One gamecontrollerdb.txt: lines for Linux, and lines with no platform.
++ * SDL_GameControllerAddMapping takes a single line whatever its platform,
++ * so the Linux lines count on the TV's "webOS" too.
++ */
++static int pads_load_db(const char *path)
++{
++	size_t size = 0;
++	/* SDL_LoadFile_RW: SDL 2.0.6 and later, so the TV's own SDL can run it too */
++	char *data = (char *)SDL_LoadFile_RW(SDL_RWFromFile(path, "rb"), &size, 1);
++	char *line;
++	int added = 0;
++	if (!data) {
++		return -1;
++	}
++	line = data;
++	while (line < data + size) {
++		char *end = (char *)memchr(line, '\n', (size_t)(data + size - line));
++		char *next = end ? end + 1 : data + size;
++		size_t len = (size_t)(next - line);
++		if (end) {
++			*end = '\0';
++			len = (size_t)(end - line);
++		}
++		if (len > 0 && line[len - 1] == '\r') {
++			line[--len] = '\0';
++		}
++		if (len > 0 && line[0] != '#' && (!strstr(line, "platform:") || strstr(line, "platform:Linux,") ||
++		                                  (len >= 14 && strcmp(line + len - 14, "platform:Linux") == 0))) {
++			if (SDL_GameControllerAddMapping(line) >= 0) {
++				added++;
++			}
++		}
++		line = next;
++	}
++	SDL_free(data);
++	return added;
++}
++
++/*
++ * A joystick that no mapping knows (an older USB pad, a pad in DirectInput
++ * mode, a Logitech in D mode): the common DirectInput layout, so that it plays.
++ * Returns 1 if it is now a game controller.
++ */
++static int pads_add_generic(int index)
++{
++	static const char *const buttons_map[] = { "x", "a", "b", "y", "leftshoulder", "rightshoulder",
++		"lefttrigger", "righttrigger", "back", "start", "leftstick", "rightstick" };
++	char guid[64], name[128], mapping[1024];
++	const char *n;
++	int buttons, axes, hats, b;
++	size_t i;
++	SDL_Joystick *joy = SDL_JoystickOpen(index);
++	if (!joy) {
++		pads_log("pad #%d: cannot open it: %s", index, SDL_GetError());
++		return 0;
++	}
++	buttons = SDL_JoystickNumButtons(joy);
++	axes = SDL_JoystickNumAxes(joy);
++	hats = SDL_JoystickNumHats(joy);
++	SDL_JoystickClose(joy);
++	if (buttons < 4 || (axes < 2 && hats < 1)) {
++		pads_log("pad #%d: %d buttons, %d axes, %d hats: too few for a gamepad, not used", index, buttons, axes, hats);
++		return 0;
++	}
++	SDL_JoystickGetGUIDString(SDL_JoystickGetDeviceGUID(index), guid, sizeof(guid));
++	n = SDL_JoystickNameForIndex(index);
++	SDL_strlcpy(name, n ? n : "Joystick", sizeof(name));
++	for (i = 0; name[i]; i++) {
++		if (name[i] == ',') {
++			name[i] = ' ';
++		}
++	}
++	SDL_snprintf(mapping, sizeof(mapping), "%s,%s", guid, name);
++	for (b = 0; b < buttons && b < (int)SDL_arraysize(buttons_map); b++) {
++		size_t used = strlen(mapping);
++		SDL_snprintf(mapping + used, sizeof(mapping) - used, ",%s:b%d", buttons_map[b], b);
++	}
++	if (axes >= 2) {
++		SDL_strlcat(mapping, ",leftx:a0,lefty:a1", sizeof(mapping));
++	}
++	if (axes >= 4) {
++		SDL_strlcat(mapping, ",rightx:a2,righty:a3", sizeof(mapping));
++	}
++	if (hats >= 1) {
++		SDL_strlcat(mapping, ",dpup:h0.1,dpright:h0.2,dpdown:h0.4,dpleft:h0.8", sizeof(mapping));
++	}
++	SDL_strlcat(mapping, ",platform:webOS,", sizeof(mapping));
++	if (SDL_GameControllerAddMapping(mapping) < 0) {
++		pads_log("pad #%d: the generic layout was refused: %s", index, SDL_GetError());
++		return 0;
++	}
++	pads_log("pad #%d: generic layout (%d buttons, %d axes, %d hats): %s", index, buttons, axes, hats, mapping);
++	return SDL_IsGameController(index) ? 1 : 0;
++}
++
++static void pads_push_added(int index)
++{
++	SDL_Event e;
++	SDL_zero(e);
++	e.type = SDL_CONTROLLERDEVICEADDED;
++	e.cdevice.which = index;
++	SDL_PushEvent(&e);
++}
++
++/* Logs a joystick and maps it if it needs a layout. Returns 1 if a mapping was added. */
++static int pads_joystick_added(int index)
++{
++	char guid[64];
++	const char *name = SDL_JoystickNameForIndex(index);
++	const char *how;
++	int mapped = 0;
++	SDL_JoystickGetGUIDString(SDL_JoystickGetDeviceGUID(index), guid, sizeof(guid));
++	if (SDL_IsGameController(index)) {
++		how = "known pad (SDL's or the community list)";
++	} else if (pads_is_tv_device(index)) {
++		how = "TV remote or virtual pad, not used as a gamepad";
++	} else {
++		mapped = pads_add_generic(index);
++		how = mapped ? "not in the list, generic layout" : "not used";
++	}
++	pads_log("pad #%d: %s, %04x:%04x, GUID %s: %s%s%s", index, name ? name : "(no name)",
++		SDL_JoystickGetDeviceVendor(index), SDL_JoystickGetDeviceProduct(index), guid, how,
++		SDL_IsGameController(index) ? ", as " : "",
++		SDL_IsGameController(index) && SDL_GameControllerNameForIndex(index) ? SDL_GameControllerNameForIndex(index) : "");
++	return mapped;
++}
++
++void webos_pads_event(const SDL_Event *e)
++{
++	if (!pads_ready) {
++		return;
++	}
++	switch (e->type) {
++	case SDL_JOYDEVICEADDED:
++		if (pads_joystick_added(e->jdevice.which) && pads_push) {
++			/* SDL looked at this joystick before the layout was there. */
++			pads_push_added(e->jdevice.which);
++		}
++		break;
++	case SDL_JOYDEVICEREMOVED:
++		pads_log("pad removed (instance %d)", (int)e->jdevice.which);
++		break;
++	case SDL_CONTROLLERBUTTONDOWN:
++		if (pads_buttons_left > 0) {
++			pads_buttons_left--;
++			pads_log("pad (instance %d) button %s", (int)e->cbutton.which,
++				SDL_GameControllerGetStringForButton((SDL_GameControllerButton)e->cbutton.button));
++		}
++		break;
++	default:
++		break;
++	}
++}
++
++static int SDLCALL pads_watch(void *userdata, SDL_Event *e)
++{
++	(void)userdata;
++	webos_pads_event(e);
++	return 0;
++}
++
++void webos_pads_init(const char *const *db_paths, int count, webos_pads_log_fn log, int watch)
++{
++	int was_controller[16];
++	int i, n, loaded;
++	if (pads_ready) {
++		return;
++	}
++	pads_log_fn = log;
++	n = SDL_NumJoysticks();
++	for (i = 0; i < n && i < (int)SDL_arraysize(was_controller); i++) {
++		was_controller[i] = SDL_IsGameController(i);
++	}
++	for (i = 0; i < count; i++) {
++		if (!db_paths[i]) {
++			continue;
++		}
++		loaded = pads_load_db(db_paths[i]);
++		if (loaded >= 0) {
++			pads_log("pad mappings: %d from %s", loaded, db_paths[i]);
++		}
++	}
++	pads_log("%d joystick(s) at start", n);
++	for (i = 0; i < n; i++) {
++		pads_joystick_added(i);
++		if (i < (int)SDL_arraysize(was_controller) && !was_controller[i] && SDL_IsGameController(i)) {
++			pads_push_added(i);
++		}
++	}
++	pads_ready = 1;
++	if (watch) {
++		pads_push = 1;
++		SDL_AddEventWatch(pads_watch, NULL);
++	}
++}
++
++int webos_pads_first(void)
++{
++	int i, n = SDL_NumJoysticks(), first = -1;
++	for (i = 0; i < n; i++) {
++		if (pads_is_tv_device(i)) {
++			continue;
++		}
++		if (SDL_IsGameController(i)) {
++			return i;
++		}
++		if (first < 0) {
++			first = i;
++		}
++	}
++	return first;
++}
++#endif /* WEBOS_TV */
+diff --git a/src/webos_pads.h b/src/webos_pads.h
+new file mode 100644
+index 0000000..18d00c4
+--- /dev/null
++++ b/src/webos_pads.h
+@@ -0,0 +1,45 @@
++/*
++ * Gamepads on LG webOS TVs (SDL2).
++ *
++ * SDL-webOS calls its platform "webOS", so the community controller list
++ * (SDL_GameControllerDB) never matched there: its lines are for "Linux".
++ * This loads the list's Linux lines (the TV's kernel and input layer are
++ * Linux's), gives any joystick that no list knows a common DirectInput-style
++ * layout, leaves the TV's own remotes and virtual pads alone, and logs every
++ * pad and the first gamepad buttons pressed.
++ */
++#ifndef WEBOS_PADS_H
++#define WEBOS_PADS_H
++
++#include <SDL.h>
++
++#ifdef __cplusplus
++extern "C" {
++#endif
++
++typedef void (*webos_pads_log_fn)(const char *line);
++
++/*
++ * Call once SDL_INIT_GAMECONTROLLER is up. Loads the given gamecontrollerdb.txt
++ * files in order (missing ones are skipped), maps the joysticks already
++ * plugged in, and sends SDL_CONTROLLERDEVICEADDED for those that just became
++ * game controllers. watch: 1 to follow hotplugged pads with an SDL event watch
++ * of its own (added after SDL's), 0 when the game passes every event to
++ * webos_pads_event() from its SDL event filter.
++ */
++void webos_pads_init(const char *const *db_paths, int count, webos_pads_log_fn log, int watch);
++
++/* For watch = 0: call from the SDL event filter for every event. */
++void webos_pads_event(const SDL_Event *event);
++
++/*
++ * The device index of the first joystick that is not one of the TV's own
++ * remotes or virtual pads, preferring game controllers; -1 if none.
++ */
++int webos_pads_first(void);
++
++#ifdef __cplusplus
++}
++#endif
++
++#endif /* WEBOS_PADS_H */

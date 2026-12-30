@@ -19,6 +19,10 @@ Where things are on the TV (the app's own home folder, <HOME>/.SDLPoP):
 Remote: arrows move, Red = action (Shift), Green = jump left, Yellow = jump right,
 Blue = quicksave, Back = pause menu (quickload, settings, quit).
 A gamepad is easier: D-pad moves, X or the triggers = action, Start = menu.
+DualSense, DualShock, Xbox, Switch Pro, Logitech and hundreds of other USB and
+Bluetooth pads are recognised from the community list packed with the app
+(gamecontrollerdb.txt). A pad that isn't in the list gets a generic layout.
+Your own gamecontrollerdb.txt in .SDLPoP is loaded too. The log names each pad.
 
 If the screen stays black or the app closes, send sdlpop-webos.log.
 If the bundled SDL can't open the display, the app starts again on the TV's own
