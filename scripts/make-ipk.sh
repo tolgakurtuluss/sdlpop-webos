@@ -18,6 +18,7 @@ chmod 755 "$A/prince"
 cp -L "$SYSROOT/lib/libSDL2-2.0.so.0" "$A/lib/"; chmod 755 "$A/lib/libSDL2-2.0.so.0"
 cp "$ROOT/webos/appinfo.json" "$ROOT/webos/icon.png" "$ROOT/webos/largeIcon.png" "$ROOT/webos/README-TV.txt" "$A/"
 cp "$SRC/SDLPoP.ini" "$A/SDLPoP.ini"
+cp "$WORK/gamecontrollerdb/gamecontrollerdb.txt" "$A/gamecontrollerdb.txt"
 
 L=$A/licenses
 cp "$ROOT/LICENSE" "$L/LICENSE-SDLPoP-and-port-GPL-3.0.txt"
@@ -27,6 +28,7 @@ if [ -f "$WORK/src/sdl-webos/LICENSE.txt" ]; then cp "$WORK/src/sdl-webos/LICENS
 else printf 'SDL2 (SDL-webOS 2.30.12): zlib License, https://github.com/webosbrew/SDL-webOS\n' > "$L/LICENSE-SDL2.txt"; fi
 cp "$WORK/src/SDL_image/LICENSE.txt" "$L/LICENSE-SDL2_image.txt"
 sed -n '/^This software is available under 2 licenses/,/^\*\//p' "$WORK/src/SDL_image/src/stb_image.h" > "$L/LICENSE-stb_image.txt"
+cp "$WORK/gamecontrollerdb/LICENSE" "$L/LICENSE-SDL_GameControllerDB.txt"
 cp "$ROOT/THIRD_PARTY.md" "$L/THIRD_PARTY.md"
 for f in "$L"/*; do [ -s "$f" ] || { echo "empty $f" >&2; exit 1; }; done
 

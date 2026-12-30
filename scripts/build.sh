@@ -23,6 +23,10 @@ SDL_WEBOS_REPO=https://github.com/webosbrew/SDL-webOS
 SDL_WEBOS_TAG=release-2.30.12-webos.6
 SDL_WEBOS_URL=$SDL_WEBOS_REPO/releases/download/$SDL_WEBOS_TAG/SDL2-2.30.12-webos.tar.gz
 SDL_WEBOS_SHA256=63dc9ea268bdf64801fce5e0c19585ee6aaf79f0b08486c853c47f922385c698
+# community gamepad list (mdqinc/SDL_GameControllerDB), packed next to the program
+GCDB_REV=ad9777100860e892d4970b7061e0efddd08f9f8a
+GCDB_SHA256=c1f20cc2d80da42dcd056aaa95b4f1f1faa40eee7bb1bc8584b9633919b913b8
+GCDB_LICENSE_SHA256=97f35b302b361680ec1e891e95d2d52097bb95abff361434916d99dc1305f127
 ZIG_VERSION=0.17.1
 ARES_VERSION=3.2.6
 # ---------------------------------------------------------------------------
@@ -107,6 +111,16 @@ if [ ! -f "$SYSROOT/lib/libSDL2_image.a" ]; then
   make -C "$WORK/build/sdlimage" -j"$(nproc)" install >/dev/null
 fi
 
+echo "==> gamepad list (SDL_GameControllerDB $GCDB_REV)"
+mkdir -p "$WORK/gamecontrollerdb"
+for f in gamecontrollerdb.txt:$GCDB_SHA256 LICENSE:$GCDB_LICENSE_SHA256; do
+  name=${f%%:*}; sum=${f##*:}
+  if ! echo "$sum  $WORK/gamecontrollerdb/$name" | sha256sum -c --status - 2>/dev/null; then
+    curl -fsSL -o "$WORK/gamecontrollerdb/$name" "https://raw.githubusercontent.com/mdqinc/SDL_GameControllerDB/$GCDB_REV/$name"
+    echo "$sum  $WORK/gamecontrollerdb/$name" | sha256sum -c -
+  fi
+done
+
 echo "==> SDLPoP ($SDLPOP_REF) + patches/sdlpop-webos.patch"
 SRC=$WORK/src/SDLPoP
 fetch "$SDLPOP_REPO" "$SDLPOP_REF" "$SRC"
@@ -118,7 +132,7 @@ VER=$(python3 -c 'import json;print(json.load(open("'"$ROOT"'/webos/appinfo.json
 B=$WORK/build/sdlpop; mkdir -p "$B"
 OBJS=()
 for f in main data seg000 seg001 seg002 seg003 seg004 seg005 seg006 seg007 seg008 seg009 seqtbl \
-         replay options lighting screenshot menu midi opl3 stb_vorbis webos; do
+         replay options lighting screenshot menu midi opl3 stb_vorbis webos webos_pads; do
   "$TC/zig-cc" -std=gnu99 -O2 -g -Wall -Wno-unused -D_GNU_SOURCE=1 -DWEBOS_TV -DWEBOS_PORT_VERSION="\"$VER\"" \
     -I"$SYSROOT/include/SDL2" -I"$SYSROOT/include" -c "$SRC/src/$f.c" -o "$B/$f.o"
   OBJS+=("$B/$f.o")
